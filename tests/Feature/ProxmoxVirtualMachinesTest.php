@@ -749,3 +749,80 @@ it('keeps consumer collection changes local', function () {
     Http::assertSentCount(1);
     Http::assertNotSent(fn (Request $request): bool => $request->method() !== 'GET');
 });
+
+it('changes VM network links in one guarded update and verifies applied settings', function (bool $connect, ?string $interface) {
+    $first = 'virtio=BC:24:11:00:00:01,bridge=vmbr0,firewall=1,rate=100';
+    $second = 'e1000=BC:24:11:00:00:02,tag=10,bridge=vmbr1';
+    $config = [
+        'digest' => str_repeat('a', 40),
+        'net0' => $first.($connect ? ',link_down=1' : ''),
+        'net2' => str_replace(',tag=', ',link_down='.(int) $connect.',tag=', $second),
+        'net3' => 'virtio,link_down='.(int) ! $connect,
+        'ipconfig0' => 'ip=dhcp',
+    ];
+    $changes = ['net2' => $second.($connect ? '' : ',link_down=1')];
+
+    if ($interface === null) {
+        $changes['net0'] = $first.($connect ? '' : ',link_down=1');
+    }
+
+    $url = API_URL.'/nodes/pve1/qemu/101/config';
+    Http::fake([$url.'*' => Http::sequence()
+        ->push(['data' => $config])
+        ->push(['data' => $config])
+        ->push(['data' => null])
+        ->push(['data' => $changes + $config]),
+    ]);
+
+    $vm = Cluster::node('pve1')->virtualMachine(101);
+
+    if ($connect) {
+        $vm->connectNetwork($interface);
+    } else {
+        $vm->disconnectNetwork($interface);
+    }
+
+    Http::assertSentInOrder([
+        fn (Request $request) => $request->method() === 'GET' && $request->url() === $url.'?current=1',
+        fn (Request $request) => $request->method() === 'GET' && $request->url() === $url,
+        fn (Request $request) => $request->method() === 'PUT' && $request->url() === $url && $request->isForm()
+            && $request->data() == $changes + ['digest' => $config['digest']],
+        fn (Request $request) => $request->method() === 'GET' && $request->url() === $url.'?current=1',
+    ]);
+})->with([[true, null], [false, null], [true, 'net2'], [false, 'net2']]);
+
+it('skips unchanged VM network links', function () {
+    Http::fake(['*/config*' => Http::response(['data' => [
+        'digest' => str_repeat('a', 40), 'net0' => 'virtio', 'net1' => 'virtio,link_down=1',
+    ]])]);
+
+    $vm = Cluster::node('pve1')->virtualMachine(101);
+    $vm->connectNetwork('net0');
+    $vm->disconnectNetwork('net1');
+    Http::assertNotSent(fn (Request $request) => $request->method() !== 'GET');
+});
+
+it('rejects unsafe VM network updates before writing', function (array $cards, ?string $interface, array $pending, string $exception) {
+    $config = $cards + ['digest' => str_repeat('a', 40)];
+    Http::fake(['*/config*' => Http::sequence()->push(['data' => $config])->push(['data' => $pending + $config])]);
+
+    expect(fn () => Cluster::node('pve1')->virtualMachine(101)->disconnectNetwork($interface))->toThrow($exception);
+    Http::assertNotSent(fn (Request $request) => $request->method() !== 'GET');
+})->with([
+    'no cards' => [[], null, [], RuntimeException::class],
+    'missing card' => [['net0' => 'virtio'], 'net1', [], InvalidArgumentException::class],
+    'invalid name' => [['cores' => 2], 'cores', [], InvalidArgumentException::class],
+    'pending settings' => [['net0' => 'virtio'], null, ['cores' => 2], RuntimeException::class],
+    'invalid card' => [['net0' => 'virtio', 'net1' => null], null, [], UnexpectedResponseException::class],
+    'invalid digest' => [['net0' => 'virtio', 'digest' => 'bad'], null, [], UnexpectedResponseException::class],
+]);
+
+it('reports VM network updates that remain pending', function () {
+    $config = ['digest' => str_repeat('a', 40), 'net0' => 'virtio'];
+    Http::fake(['*/config*' => Http::sequence()
+        ->push(['data' => $config])->push(['data' => $config])->push(['data' => null])->push(['data' => $config]),
+    ]);
+
+    expect(fn () => Cluster::node('pve1')->virtualMachine(101)->disconnectNetwork())
+        ->toThrow(RuntimeException::class, 'net0');
+});

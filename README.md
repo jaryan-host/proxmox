@@ -380,6 +380,20 @@ $vm->shutdown(timeout: 60)->wait();
 
 The optional shutdown/restart timeout is a non-negative number of seconds sent to Proxmox. It is separate from the timeout passed to `Task::wait()`. Immediate power-off and reset can cause guest data loss.
 
+### Disconnecting and reconnecting VM networks
+
+```php
+$vm->disconnectNetwork();       // Disconnect every virtual adapter.
+$vm->connectNetwork();          // Reconnect every virtual adapter.
+
+$vm->disconnectNetwork('net0'); // Change only net0.
+$vm->connectNetwork('net0');
+```
+
+These synchronous methods return `void`. They change the Proxmox `link_down` flag without stopping the VM or requiring a guest agent. Adapter settings are preserved and the link state persists across restarts. Calling `connectNetwork()` enables **every** configured `netN` adapter, including any that were already disconnected. Pass an interface name to keep other links unchanged.
+
+Both methods reject missing adapters and pending configuration changes. They skip unchanged links, submit one update guarded by the configuration digest, and check the applied configuration. If Proxmox leaves a change pending, the method throws. Check the VM configuration before retrying because some changes may already have applied.
+
 ### Resetting a guest password
 
 ```php

@@ -703,6 +703,99 @@ class VirtualMachine implements Arrayable, JsonSerializable
     }
 
     /**
+     * Disconnect one virtual network cable or all configured adapters.
+     */
+    public function disconnectNetwork(?string $interface = null): void
+    {
+        $this->setNetworkLinkState(false, $interface);
+    }
+
+    /**
+     * Connect one virtual network cable or all configured adapters.
+     */
+    public function connectNetwork(?string $interface = null): void
+    {
+        $this->setNetworkLinkState(true, $interface);
+    }
+
+    private function setNetworkLinkState(bool $connected, ?string $interface): void
+    {
+        $config = $this->currentConfig();
+        $cards = array_filter(array_keys($config), fn (int|string $key): bool => is_string($key) && preg_match('/^net[0-9]+$/D', $key) === 1);
+
+        if ($interface !== null) {
+            if (! in_array($interface, $cards, true)) {
+                throw new InvalidArgumentException("Unknown VM network interface: {$interface}.");
+            }
+
+            $cards = [$interface];
+        }
+
+        if ($cards === []) {
+            throw new RuntimeException('The VM has no network interfaces.');
+        }
+
+        $this->assertNoPendingConfiguration($config, 'changing network links');
+        $changes = [];
+
+        foreach ($cards as $card) {
+            $settings = $this->networkLinkChange($config[$card], $connected);
+
+            if ($settings !== null) {
+                $changes[$card] = $settings;
+            }
+        }
+
+        if ($changes === []) {
+            return;
+        }
+
+        $this->client->put($this->path('config'), $changes + ['digest' => $this->configurationDigest($config)])->throw();
+
+        $applied = $this->currentConfig();
+        foreach ($cards as $card) {
+            if ($this->networkLinkChange($applied[$card] ?? null, $connected) !== null) {
+                throw new RuntimeException("Proxmox did not apply the requested network link state for {$card}.");
+            }
+        }
+    }
+
+    /**
+     * Return the updated adapter settings, or null if the link already matches.
+     */
+    private function networkLinkChange(mixed $settings, bool $connected): ?string
+    {
+        if (! is_string($settings) || trim($settings) === '') {
+            throw new UnexpectedResponseException('Expected VM network adapter settings.');
+        }
+
+        $options = explode(',', $settings);
+        $down = false;
+
+        foreach ($options as $key => $option) {
+            if (str_starts_with($option, 'link_down=')) {
+                $down = filter_var(substr($option, strlen('link_down=')), FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+
+                if ($down === null) {
+                    throw new UnexpectedResponseException('Invalid VM network link state.');
+                }
+
+                unset($options[$key]);
+            }
+        }
+
+        if ($connected === ! $down) {
+            return null;
+        }
+
+        if (! $connected) {
+            $options[] = 'link_down=1';
+        }
+
+        return implode(',', $options);
+    }
+
+    /**
      * Set the CPU cores per socket, keeping the current socket count.
      *
      * @throws ConnectionException
