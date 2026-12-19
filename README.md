@@ -356,7 +356,43 @@ Each method returns an array of Proxmox RRD data points:
 
 The individual methods and `usageHistory()` accept `timeframe` (`hour`, `day`, `week`, `month`, or `year`) and `consolidation` (`average` or `max`). Defaults are `hour` and `average`. `usageHistory()` returns the same four series under `cpu`, `memory`, `network`, and `disk` keys. Missing measurements are `null`; preserve them when plotting gaps in history.
 
+### Estimated network consumption
+
+```php
+$bytes = $vm->networkConsumption(); // Defaults to the Proxmox month window.
+$daily = $vm->networkConsumption('day');
+```
+
+The result contains `download`, `upload`, and `total` in bytes. Pass `hour`, `day`, `week`, `month`, or `year`. One request reads existing RRD history across VM restarts without local storage. The estimate uses the smallest timestamp spacing as the bucket duration and skips missing rates. A direction with no measurements returns null, as does the total if either direction is unknown. Fewer than two distinct timestamps yield all nulls. Sparse history can distort estimates. Use this for display only. The month window does not track a calendar or billing cycle.
+
 ## Managing virtual machines
+
+### QEMU snapshots
+
+Use a VM on storage that supports snapshots. Creating a snapshot excludes RAM by default.
+
+```php
+$vm = Cluster::connection('hetzner')->node('pve1')->virtualMachine(101);
+$vm->createSnapshot('before-update', description: 'Before upgrade', includeRam: false)->wait();
+
+$snapshots = $vm->snapshots();
+$snapshot = $vm->snapshot('before-update');
+$config = $snapshot->config();
+```
+
+The list excludes Proxmox's synthetic `current` entry. Each row keeps the API fields including `name`, `snaptime` (Unix seconds), `description`, `vmstate` (saved RAM), and optional `parent` and `snapstate`. The package adds `created_at` (UTC ISO 8601 or null when unknown) and `size_bytes`.
+
+Proxmox VE's QEMU snapshot list does not report physical storage usage. `size_bytes` defaults to null. If you have storage measurements for this VM, pass bytes keyed by snapshot name, for example `$vm->snapshots(sizesByName: ['before-update' => 1048576])`. Disk capacity is not snapshot usage.
+
+Rollback discards changes made since the selected snapshot and can interrupt a running VM. Deletion removes the restore point. Run only the intended operation.
+
+```php
+$snapshot->rollback()->wait();
+```
+
+```php
+$snapshot->delete()->wait();
+```
 
 Power operations return a `Proxmox\Resources\Tasks\Task`. Call `wait()` when subsequent work depends on completion.
 

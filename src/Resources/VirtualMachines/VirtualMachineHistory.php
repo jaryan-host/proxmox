@@ -43,6 +43,46 @@ final readonly class VirtualMachineHistory
     }
 
     /**
+     * @return array{download: int|null, upload: int|null, total: int|null}
+     */
+    public function networkConsumption(string $timeframe): array
+    {
+        $buckets = [];
+        foreach ($this->points($timeframe, 'average') as $point) {
+            $buckets[ResourceData::integer($point['time'])] = $point;
+        }
+        ksort($buckets);
+
+        // RRD averages cover fixed intervals. Avoid extending a rate across gaps.
+        $step = null;
+        $previous = null;
+        $in = $out = null;
+        foreach ($buckets as $time => $point) {
+            if ($previous !== null) {
+                $step = min($step ?? PHP_INT_MAX, $time - $previous);
+            }
+            $previous = $time;
+
+            if (is_numeric($point['netin'] ?? null)) {
+                $in = ($in ?? 0.0) + (float) $point['netin'];
+            }
+
+            if (is_numeric($point['netout'] ?? null)) {
+                $out = ($out ?? 0.0) + (float) $point['netout'];
+            }
+        }
+
+        $download = $step !== null && $in !== null ? (int) round($in * $step) : null;
+        $upload = $step !== null && $out !== null ? (int) round($out * $step) : null;
+
+        return [
+            'download' => $download,
+            'upload' => $upload,
+            'total' => $download !== null && $upload !== null ? $download + $upload : null,
+        ];
+    }
+
+    /**
      * @return list<array{time: int, read: float|null, write: float|null}>
      */
     public function disk(string $timeframe, string $consolidation): array

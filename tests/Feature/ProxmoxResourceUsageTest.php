@@ -529,3 +529,31 @@ it('rejects invalid chart timeframes and consolidation functions before requesti
     ['minute', 'average', 'timeframe'],
     ['hour', 'min', 'consolidation'],
 ]);
+
+it('estimates monthly bytes from raw average rates without filling missing buckets', function () {
+    Http::fake(['*/nodes/my/qemu/101/rrddata*' => Http::response(['data' => [
+        ['time' => 18000, 'netin' => 2],
+        ['time' => 3600, 'netin' => 1.001, 'netout' => 4],
+        ['time' => 7200],
+        ['time' => 14400, 'netout' => 1],
+    ]])]);
+
+    expect(usageVirtualMachine()->networkConsumption())->toBe([
+        'download' => 10804, 'upload' => 18000, 'total' => 28804,
+    ]);
+    Http::assertSentCount(1);
+    Http::assertSent(fn (Request $request) => $request['timeframe'] === 'month' && $request['cf'] === 'AVERAGE');
+});
+
+it('distinguishes zero traffic from missing rates or unknown resolution', function () {
+    Http::fakeSequence()
+        ->push(['data' => [['time' => 60, 'netin' => 0], ['time' => 120, 'netin' => 0]]])
+        ->push(['data' => [['time' => 60, 'netin' => 5]]])
+        ->push(['data' => []]);
+
+    $vm = usageVirtualMachine();
+    $unknown = ['download' => null, 'upload' => null, 'total' => null];
+    expect($vm->networkConsumption('hour'))->toBe(['download' => 0, 'upload' => null, 'total' => null])
+        ->and($vm->networkConsumption('day'))->toBe($unknown)
+        ->and($vm->networkConsumption('week'))->toBe($unknown);
+});

@@ -62,6 +62,56 @@ class VirtualMachine implements Arrayable, JsonSerializable
     }
 
     /**
+     * List saved snapshots, excluding the synthetic current VM entry.
+     *
+     * @param  array<string, non-negative-int>  $sizesByName  Storage measurements in bytes for this VM.
+     * @return list<array<array-key, mixed>>
+     */
+    public function snapshots(array $sizesByName = []): array
+    {
+        $snapshots = [];
+        foreach (ResponseData::list($this->client->get($this->path('snapshot'))) as $row) {
+            $name = $row['name'] ?? null;
+
+            if (! is_string($name) || $name === '') {
+                throw new UnexpectedResponseException('Expected a Proxmox snapshot name.');
+            }
+
+            if ($name === 'current') {
+                continue;
+            }
+
+            $time = $row['snaptime'] ?? null;
+            $row['created_at'] = is_numeric($time) && (int) $time > 0
+                ? gmdate('Y-m-d\TH:i:s\Z', (int) $time)
+                : null;
+            $row['size_bytes'] = $sizesByName[$name] ?? null;
+            ksort($row);
+            $snapshots[] = $row;
+        }
+
+        return $snapshots;
+    }
+
+    public function snapshot(string $name): Snapshot
+    {
+        return new Snapshot($this->client, $this->node, $this->vmid, $name);
+    }
+
+    public function createSnapshot(string $name, ?string $description = null, bool $includeRam = false): Task
+    {
+        $parameters = ['snapname' => $this->snapshot($name)->name, 'vmstate' => (int) $includeRam];
+
+        if ($description !== null) {
+            $parameters['description'] = $description;
+        }
+
+        return new Task($this->client, $this->node, ResponseData::taskId(
+            $this->client->post($this->path('snapshot'), $parameters),
+        ));
+    }
+
+    /**
      * Fetch guest IPv4 and IPv6 addresses, excluding loopback and link-local addresses.
      *
      * @return array{ipv4: list<string>|null, ipv6: list<string>|null}
@@ -466,6 +516,17 @@ class VirtualMachine implements Arrayable, JsonSerializable
     public function networkHistory(string $timeframe = 'hour', string $consolidation = 'average'): array
     {
         return $this->history()->network($timeframe, $consolidation);
+    }
+
+    /**
+     * Estimate transferred bytes over the Proxmox RRD window.
+     *
+     * @param  'hour'|'day'|'week'|'month'|'year'  $timeframe
+     * @return array{download: int|null, upload: int|null, total: int|null}
+     */
+    public function networkConsumption(string $timeframe = 'month'): array
+    {
+        return $this->history()->networkConsumption($timeframe);
     }
 
     /**
